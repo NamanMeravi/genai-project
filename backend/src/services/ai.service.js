@@ -86,7 +86,9 @@ export const generateInterviewReport=async({ resume, selfDescription, jobDescrip
 
 
 async function generatePdfFromHtml(htmlContent) {
-    const browser = await puppeteer.launch()
+    const browser = await puppeteer.launch({
+        args: ['--no-sandbox', '--disable-dev-shm-usage']
+    })
     try {
         const page = await browser.newPage()
         await page.setJavaScriptEnabled(false)
