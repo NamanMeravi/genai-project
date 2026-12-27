@@ -1,0 +1,72 @@
+# The name you will see in the "Actions" tab on GitHub.
+name: CI/CD
+
+# WHEN should this run? Every time code is pushed to main.
+on:
+  push:
+    branches: [main]
+
+# This workflow only needs to read the code, never change it.
+permissions:
+  contents: read
+
+# Only one run at a time, so two deploys never overlap.
+concurrency:
+  group: deploy
+
+jobs:
+  # ---------- PART 1: CI (is the code OK?) ----------
+  check:
+    runs-on: ubuntu-latest # GitHub gives us a fresh temporary computer
+    steps:
+      - name: Download the code
+        uses: actions/checkout@v5
+
+      - name: Install Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24 # same version as the Dockerfiles
+
+      - name: Check the frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run lint
+          npm run build
+
+      - name: Check the backend for syntax errors
+        working-directory: backend
+        run: find server.js src -name "*.js" -print0 | xargs -0 -n1 node --check
+
+  # ---------- PART 2: CD (put it on the server) ----------
+  deploy:
+    needs: check # wait for "check"; if it fails, do not deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Secrets are saved in the GitHub settings, never in this file.
+      - name: Set up the SSH key
+        env:
+          SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.EC2_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          echo "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      # Everything between the two EOF words runs on the EC2 server.
+      - name: Update the app on EC2
+        env:
+          HOST: ${{ secrets.EC2_HOST }}
+          USERNAME: ${{ secrets.EC2_USER }}
+        run: |
+          ssh -i ~/.ssh/deploy_key "$USERNAME@$HOST" 'bash -s' <<'EOF'
+          set -e                               # stop if any command fails
+          cd /genai-project
+          sudo git fetch origin                # get the newest code
+          sudo git checkout main
+          sudo git merge --ff-only origin/main
+          docker compose up -d --build </dev/null  # rebuild and restart
+          curl -fsS --retry 10 --retry-delay 3 --retry-all-errors -o /dev/null http://localhost/  # is the site up?
+          EOF
